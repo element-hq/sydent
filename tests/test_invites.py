@@ -1,5 +1,7 @@
+import inspect
 from unittest.mock import Mock, patch
 
+from twisted.internet import defer
 from twisted.trial import unittest
 from twisted.web.client import Response
 
@@ -145,6 +147,222 @@ class ThreepidInvitesTestCase(unittest.TestCase):
         smtp = smtplib.SMTP.return_value
         # but make sure we did try to send it
         smtp.sendmail.assert_called_once()
+
+    def _get_invite_token_rows(self, medium: str, address: str):
+        cur = self.sydent.db.cursor()
+        res = cur.execute(
+            "SELECT medium, address, room_id, sender, token FROM invite_tokens"
+            " WHERE medium = ? AND address = ?",
+            (medium, address),
+        )
+        return res.fetchall()
+
+    def _assert_onbind_calls(self, calls, medium: str, address: str, mxid: str) -> None:
+        for call in calls:
+            uri, payload, _opts = call.args
+            self.assertTrue(uri.endswith("/_matrix/federation/v1/3pid/onbind"), uri)
+            self.assertEqual(payload["medium"], medium)
+            self.assertEqual(payload["address"], address)
+            self.assertEqual(payload["mxid"], mxid)
+            self.assertEqual(len(payload["invites"]), 1)
+
+    def test_onbind_backoff_retries_network_error_and_http_error_then_succeeds(self):
+        """Tests that /onBind retries network exceptions and non-200 responses with
+        exponential backoff and deletes tokens only after HTTP 200.
+        """
+        self.assertTrue(self.sydent.config.general.delete_tokens_on_bind)
+        self.sydent.run()
+
+        medium = "email"
+        address = "john@example.com"
+        mxid = "@john:example.com"
+
+        outcomes = iter(
+            [
+                ConnectionError("connection failed"),
+                Response((b"HTTP", 1, 1), 500, b"Internal Server Error", None, None),
+                Response((b"HTTP", 1, 1), 200, b"OK", None, None),
+            ]
+        )
+
+        async def post_json_get_nothing(uri, post_json, opts):
+            outcome = next(outcomes)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        join_token_store = JoinTokenStore(self.sydent)
+        join_token_store.storeToken(
+            medium,
+            address,
+            "!someroom:example.com",
+            "@jane:example.com",
+            "sometoken",
+        )
+
+        with patch.object(
+            FederationHttpClient,
+            "post_json_get_nothing",
+            side_effect=post_json_get_nothing,
+        ) as post_mock:
+            self.sydent.threepidBinder.addBinding(medium, address, mxid)
+
+            # Attempt 0 happens immediately and fails with ConnectionError.
+            self.assertEqual(post_mock.call_count, 1)
+            self.assertEqual(len(self._get_invite_token_rows(medium, address)), 1)
+
+            # Attempt 1 is scheduled after 2^0 = 1s.
+            self.sydent.reactor.advance(0.99)
+            self.assertEqual(post_mock.call_count, 1)
+
+            self.sydent.reactor.advance(0.01)
+            self.assertEqual(post_mock.call_count, 2)
+            self.assertEqual(len(self._get_invite_token_rows(medium, address)), 1)
+
+            # Attempt 2 is scheduled after 2^1 = 2s (3s cumulative).
+            self.sydent.reactor.advance(1.99)
+            self.assertEqual(post_mock.call_count, 2)
+
+            self.sydent.reactor.advance(0.01)
+            self.assertEqual(post_mock.call_count, 3)
+
+        # Token is deleted only after HTTP 200 succeeds.
+        self.assertEqual(len(self._get_invite_token_rows(medium, address)), 0)
+        self._assert_onbind_calls(post_mock.call_args_list, medium, address, mxid)
+
+    def test_onbind_retries_non_200_response_with_backoff(self):
+        """Tests that a non-200 /onBind response triggers a backoff retry and preserves
+        the invite token until HTTP 200 is received.
+        """
+        self.assertTrue(self.sydent.config.general.delete_tokens_on_bind)
+        self.sydent.run()
+
+        medium = "email"
+        address = "john@example.com"
+        mxid = "@john:example.com"
+
+        outcomes = iter(
+            [
+                Response((b"HTTP", 1, 1), 503, b"Service Unavailable", None, None),
+                Response((b"HTTP", 1, 1), 200, b"OK", None, None),
+            ]
+        )
+
+        async def post_json_get_nothing(uri, post_json, opts):
+            return next(outcomes)
+
+        join_token_store = JoinTokenStore(self.sydent)
+        join_token_store.storeToken(
+            medium,
+            address,
+            "!someroom:example.com",
+            "@jane:example.com",
+            "sometoken",
+        )
+
+        with patch.object(
+            FederationHttpClient,
+            "post_json_get_nothing",
+            side_effect=post_json_get_nothing,
+        ) as post_mock:
+            self.sydent.threepidBinder.addBinding(medium, address, mxid)
+
+            self.assertEqual(post_mock.call_count, 1)
+            self.assertEqual(len(self._get_invite_token_rows(medium, address)), 1)
+
+            self.sydent.reactor.advance(0.99)
+            self.assertEqual(post_mock.call_count, 1)
+
+            self.sydent.reactor.advance(0.01)
+            self.assertEqual(post_mock.call_count, 2)
+
+        self.assertEqual(len(self._get_invite_token_rows(medium, address)), 0)
+        self._assert_onbind_calls(post_mock.call_args_list, medium, address, mxid)
+
+    def test_onbind_repeated_failures_follow_exponential_backoff(self):
+        """Tests consecutive /onBind failures follow 2^attempt delays (1s, 2s, 4s) and
+        keep the invite token stored across failures.
+        """
+        self.sydent.run()
+
+        medium = "email"
+        address = "john@example.com"
+        mxid = "@john:example.com"
+
+        outcomes = iter(
+            [
+                Response((b"HTTP", 1, 1), 500, b"Internal Server Error", None, None),
+                ConnectionError("temporary network failure"),
+                Response((b"HTTP", 1, 1), 502, b"Bad Gateway", None, None),
+                Response((b"HTTP", 1, 1), 503, b"Service Unavailable", None, None),
+            ]
+        )
+
+        async def post_json_get_nothing(uri, post_json, opts):
+            outcome = next(outcomes)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        join_token_store = JoinTokenStore(self.sydent)
+        join_token_store.storeToken(
+            medium,
+            address,
+            "!someroom:example.com",
+            "@jane:example.com",
+            "sometoken",
+        )
+
+        existing_calls = set(self.sydent.reactor.getDelayedCalls())
+
+        with patch.object(
+            FederationHttpClient,
+            "post_json_get_nothing",
+            side_effect=post_json_get_nothing,
+        ) as post_mock:
+            self.sydent.threepidBinder.addBinding(medium, address, mxid)
+
+            # Attempt 0 at t = 0s
+            self.assertEqual(post_mock.call_count, 1)
+            self.assertEqual(len(self._get_invite_token_rows(medium, address)), 1)
+
+            # Attempt 1 after +1s (2^0)
+            self.sydent.reactor.advance(0.99)
+            self.assertEqual(post_mock.call_count, 1)
+            self.sydent.reactor.advance(0.01)
+            self.assertEqual(post_mock.call_count, 2)
+            self.assertEqual(len(self._get_invite_token_rows(medium, address)), 1)
+
+            # Attempt 2 after +2s (2^1, cumulative 3s)
+            self.sydent.reactor.advance(1.99)
+            self.assertEqual(post_mock.call_count, 2)
+            self.sydent.reactor.advance(0.01)
+            self.assertEqual(post_mock.call_count, 3)
+            self.assertEqual(len(self._get_invite_token_rows(medium, address)), 1)
+
+            # Attempt 3 after +4s (2^2, cumulative 7s)
+            self.sydent.reactor.advance(3.99)
+            self.assertEqual(post_mock.call_count, 3)
+            self.sydent.reactor.advance(0.01)
+            self.assertEqual(post_mock.call_count, 4)
+            self.assertEqual(len(self._get_invite_token_rows(medium, address)), 1)
+
+            # Cancel only the pending +8s retry scheduled by this test and close its _notify coroutine.
+            new_calls = [
+                call
+                for call in self.sydent.reactor.getDelayedCalls()
+                if call not in existing_calls and call.func is defer.ensureDeferred
+            ]
+            self.assertEqual(len(new_calls), 1)
+            (delayed_call,) = new_calls
+            self.assertEqual(len(delayed_call.args), 1)
+            coro = delayed_call.args[0]
+            self.assertTrue(inspect.iscoroutine(coro))
+            self.assertEqual(
+                getattr(coro, "__qualname__", ""), "ThreepidBinder._notify"
+            )
+            coro.close()
+            delayed_call.cancel()
 
 
 class ThreepidInvitesNoDeleteTestCase(unittest.TestCase):
