@@ -1,0 +1,1 @@
+Add regression tests for exponential backoff and retries in the 3pid onbind notification flow.
