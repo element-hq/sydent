@@ -1,1 +1,0 @@
-Fix [GHSA-fhxq-qxg7-5pjm](https://github.com/element-hq/sydent/security/advisories/GHSA-fhxq-qxg7-5pjm): Sydent did not check the hostname of homeserver certificates on federation connections.

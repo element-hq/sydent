@@ -1,3 +1,29 @@
+# Sydent 2.8.0 (2026-12-17)
+
+## Security Fixes
+
+- Fix [GHSA-fhxq-qxg7-5pjm](https://github.com/element-hq/sydent/security/advisories/GHSA-fhxq-qxg7-5pjm): Sydent did not check the hostname of homeserver certificates on federation connections.
+
+## Bugfixes
+
+- Declare `prometheus-client` as a required dependency. Sydent imports it at start-up, so installing without the `prometheus` extra failed. ([\#620](https://github.com/element-hq/sydent/issues/620))
+- Decode Twisted `method`/`uri` to `str` before signedjson verification, avoiding HTTP 500 on homeserver-signed 3PID unbind. Contributed by @Zoulama @ ERCOM. ([\#653](https://github.com/element-hq/sydent/issues/653))
+
+## Updates to the Docker image
+
+- Update the Docker image to Python 3.15 and Debian trixie. ([\#620](https://github.com/element-hq/sydent/issues/620))
+
+## Deprecations and Removals
+
+- Drop support for Python 3.10 and older. Sydent now requires Python 3.11 or later. ([\#620](https://github.com/element-hq/sydent/issues/620))
+
+## Internal Changes
+
+- Add a GitHub dependabot config to the repository to keep our dependencies up to date. ([\#629](https://github.com/element-hq/sydent/issues/629))
+- Harden our GitHub Actions workflows using `zizmor`. ([\#635](https://github.com/element-hq/sydent/issues/635))
+- Replace old `--no-dev` poetry argument with `--without dev` in documentation and Dockerfile. ([\#637](https://github.com/element-hq/sydent/issues/637))
+
+
 Sydent 2.7.0 (2025-07-18)
 ==========================
 
