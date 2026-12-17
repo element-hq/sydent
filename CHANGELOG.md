@@ -1,3 +1,10 @@
+# Sydent 2.8.1 (2026-12-17)
+
+## Updates to the Docker image
+
+- Allow the Docker image to be used by arbitrary user and group ids. ([\#664](https://github.com/element-hq/sydent/issues/664))
+
+
 # Sydent 2.8.0 (2026-12-17)
 
 ## Security Fixes
