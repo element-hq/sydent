@@ -144,6 +144,7 @@ mypy_path = "stubs"
 module = [
     "idna",
     "netaddr",
+    "service_identity.*",
     "signedjson.*",
     "sortedcontainers",
 ]
