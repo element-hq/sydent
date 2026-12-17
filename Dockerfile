@@ -42,9 +42,13 @@ RUN find /home/sydent/venv -type f -name '*.pyc' -delete
 FROM docker.io/python:3.15-slim-trixie
 
 # Add user sydent and create /data directory
+# Allow both the home directory and data directory to be used
+# by anyone as arbitrary UIDs/GIDs could be used at runtime
 RUN addgroup --system --gid 993 sydent \
     && useradd -m --system --uid 993 -g sydent sydent \
+    && chmod u=rwx,g=rx,o=rx /home/sydent \
     && mkdir /data \
+    && chmod u=rwx,g=rwx,o=rwx /data \
     && chown sydent:sydent /data
 
 # Copy sydent and the virtualenv
