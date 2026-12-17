@@ -1,6 +1,6 @@
 [project]
 name = "matrix-sydent"
-version = "2.7.0"
+version = "2.8.0"
 description = "Reference Matrix Identity Verification and Lookup Server"
 readme = "README.rst"
 license = "AGPL-3.0-only OR LicenseRef-Element-Commercial"
@@ -144,6 +144,7 @@ mypy_path = "stubs"
 module = [
     "idna",
     "netaddr",
+    "service_identity.*",
     "signedjson.*",
     "sortedcontainers",
 ]

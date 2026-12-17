@@ -9,6 +9,8 @@ import logging
 from typing import Callable
 
 from OpenSSL import SSL
+from service_identity import CertificateError, VerificationError
+from service_identity.pyopenssl import verify_hostname, verify_ip_address
 from twisted.internet import ssl
 from twisted.internet.abstract import isIPAddress, isIPv6Address
 from twisted.internet.interfaces import IOpenSSLClientConnectionCreator
@@ -57,20 +59,23 @@ def _idnaBytes(text: str) -> bytes:
 @implementer(IOpenSSLClientConnectionCreator)
 class ClientTLSOptions:
     """
-    Client creator for TLS without certificate identity verification. This is a
-    copy of twisted.internet._sslverify.ClientTLSOptions with the identity
-    verification left out. For documentation, see the twisted documentation.
+    Client creator for TLS. This is based on
+    twisted.internet._sslverify.ClientTLSOptions, but takes an existing OpenSSL
+    context and only verifies the certificate's identity when `verify_certs` is
+    True. For documentation, see the twisted documentation.
     """
 
-    def __init__(self, hostname: str, ctx: SSL.Context):
+    def __init__(self, hostname: str, ctx: SSL.Context, verify_certs: bool):
         self._ctx = ctx
+        self._verify_certs = verify_certs
 
         if isIPAddress(hostname) or isIPv6Address(hostname):
             self._hostnameBytes = hostname.encode("ascii")
-            self._sendSNI = False
+            self._is_ip_address = True
         else:
             self._hostnameBytes = _idnaBytes(hostname)
-            self._sendSNI = True
+            self._is_ip_address = False
+        self._hostname_ascii = self._hostnameBytes.decode("ascii")
 
         ctx.set_info_callback(_tolerateErrors(self._identityVerifyingInfoCallback))
 
@@ -87,8 +92,20 @@ class ClientTLSOptions:
     ) -> None:
         # Literal IPv4 and IPv6 addresses are not permitted
         # as host names according to the RFCs
-        if where & SSL.SSL_CB_HANDSHAKE_START and self._sendSNI:
+        if where & SSL.SSL_CB_HANDSHAKE_START and not self._is_ip_address:
             connection.set_tlsext_host_name(self._hostnameBytes)
+        elif where & SSL.SSL_CB_HANDSHAKE_DONE and self._verify_certs:
+            try:
+                if self._is_ip_address:
+                    verify_ip_address(connection, self._hostname_ascii)
+                else:
+                    verify_hostname(connection, self._hostname_ascii)
+            except (CertificateError, VerificationError):
+                logger.warning(
+                    "Certificate presented by %s does not match its name",
+                    self._hostname_ascii,
+                )
+                connection.get_app_data().failVerification(Failure())
 
 
 class ClientTLSOptionsFactory:
@@ -96,6 +113,7 @@ class ClientTLSOptionsFactory:
     to remote servers for federation."""
 
     def __init__(self, verify_requests: bool):
+        self._verify_requests = verify_requests
         if verify_requests:
             self._options = ssl.CertificateOptions(trustRoot=ssl.platformTrust())
         else:
@@ -103,4 +121,6 @@ class ClientTLSOptionsFactory:
 
     def get_options(self, host: str) -> ClientTLSOptions:
         # Use _makeContext so that we get a fresh OpenSSL CTX each time.
-        return ClientTLSOptions(host, self._options._makeContext())
+        return ClientTLSOptions(
+            host, self._options._makeContext(), self._verify_requests
+        )
