@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Element-Commercial
 # Please see LICENSE files in the repository root for full details.
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import signedjson.key
 import signedjson.sign
@@ -64,3 +64,28 @@ class AuthenticateRequestTestCase(unittest.TestCase):
             )
 
         self.assertEqual(origin, _ORIGIN)
+
+
+class GetKeysForServerTestCase(unittest.TestCase):
+    def test_requests_spec_key_path_without_trailing_slash(self) -> None:
+        """Homeserver signing keys are requested at the spec path."""
+        sydent = MagicMock()
+        verifier = Verifier(sydent)
+        client = MagicMock()
+        client.get_json = AsyncMock(
+            return_value={"verify_keys": {"ed25519:1": {"key": "abc"}}}
+        )
+
+        with patch(
+            "sydent.hs_federation.verifier.FederationHttpClient",
+            return_value=client,
+        ):
+            keys = self.successResultOf(
+                defer.ensureDeferred(verifier._getKeysForServer(_ORIGIN))
+            )
+
+        self.assertEqual(keys, {"ed25519:1": {"key": "abc"}})
+        client.get_json.assert_awaited_once_with(
+            "matrix://%s/_matrix/key/v2/server" % _ORIGIN,
+            1024 * 50,
+        )

@@ -86,7 +86,7 @@ class Verifier:
         # The only use of the cache is in this function, and only to read
         # the two fields mentioned above.
         result = await client.get_json(
-            "matrix://%s/_matrix/key/v2/server/" % server_name, 1024 * 50
+            "matrix://%s/_matrix/key/v2/server" % server_name, 1024 * 50
         )
         if "verify_keys" not in result:
             raise SignatureVerifyException("No key found in response")
