@@ -1,0 +1,1 @@
+Fetch homeserver signing keys from `/_matrix/key/v2/server` without a trailing slash. Contributed by @Zoulama @ ERCOM.
